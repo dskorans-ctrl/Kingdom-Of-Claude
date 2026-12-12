@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Kingdom of Claude</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --parch: rgba(42,33,24,.9); --gold: #d9b56a; --ink: #f3e6c8; --edge: #8a6a3a; --live: #8fe07a; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1f2a1a; }
+  body { font-family: Palatino, "Palatino Linotype", Georgia, serif; color: var(--ink); }
+  #stage { position: fixed; inset: 0; touch-action: none; cursor: grab; overflow: hidden; }
+  #stage.dragging { cursor: grabbing; }
+  #land { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+  #land img { position: absolute; user-select: none; -webkit-user-drag: none; opacity: 0; transition: opacity .35s; }
+  #land img.on { opacity: 1; }
+  .panel { position: fixed; background: var(--parch); border: 2px solid var(--edge); border-radius: 3px; padding: 8px 14px; }
+  #title { top: 14px; left: 16px; }
+  #title h1 { margin: 0; font-size: 26px; font-weight: normal; color: var(--gold); }
+  #title div { font-size: 14px; }
+  #clock { color: #c9b48a; }
+  .btn { font: inherit; font-size: 16px; color: var(--ink); cursor: pointer; text-decoration: none; }
+  .btn:hover { color: var(--gold); background: rgba(90,68,38,.95); }
+  #back { bottom: 16px; left: 16px; display: none; }
+  #live3d { bottom: 16px; right: 16px; font-size: 14px; }
+  #labels { position: fixed; inset: 0; pointer-events: none; }
+  .tag { position: absolute; transform: translate(-50%, -100%); background: var(--parch); border: 2px solid var(--edge); pointer-events: auto; cursor: pointer;
+         border-radius: 3px; padding: 2px 10px 3px; text-align: center; white-space: nowrap; transition: opacity .25s; }
+  .tag:hover { border-color: var(--gold); }
+  .tag b { display: block; font-weight: normal; font-size: 16px; color: var(--gold); }
+  .tag span { font-size: 12px; }
+  .live { color: var(--live); }
+  #live { position: fixed; inset: 0; width: 100vw; height: 100vh; display: none; z-index: 5; background: #1f2a1a; }
+  #livepad { position: fixed; inset: 0; z-index: 6; display: none; touch-action: none; cursor: grab; }
+  body.live #live, body.live #livepad { display: block; }
+  body.live .panel, body.live #labels { display: none; }
+  #msg { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 22px; color: var(--gold); font-style: italic; pointer-events: none; }
+  @media (max-width: 640px) { #title h1 { font-size: 20px; } .tag b { font-size: 13px; } .tag span { display: none; } }
+</style>
+</head>
+<body>
+<div id="stage"><div id="land"></div></div>
+<div id="labels"></div>
+<div id="msg">Unrolling the map</div>
+<div id="title" class="panel"><h1 id="t1">The Kingdom of Claude</h1><div id="t2"></div><div id="clock"></div></div>
+<button id="back" class="panel btn">&#9664;&nbsp; Kingdom map</button>
+<a id="live3d" class="panel btn" href="/live">Explore in 3D</a>
+<img id="live" alt=""><div id="livepad"></div>
+<script>
+// Shows the pictures the render service keeps of the kingdom (web/render.mjs): nothing is built on this device. They
+// are all parts of one map, each laid where it lies on the land (land units): the whole map, small; the countryside in
+// squares at half size; and each town at full size. Zooming in brings the closer ones in over the map, so a town opens
+// where it stands. v: what is on screen (screen = (land - v) * v.k).
+const $ = (id) => document.getElementById(id);
+const stage = $("stage"), land = $("land"), labels = $("labels");
+let idx = null, focus = "";
+const v = { x: 0, y: 0, k: 0.2 };
+const MID_K = 0.3, TOWN_K = 0.6, MAX_K = 2.5;   // closer than this, the countryside squares / the towns come in
+const want = () => decodeURIComponent((location.hash.match(/v=([^&]+)/) || [])[1] || "");
+const W = () => innerWidth, H = () => innerHeight;
+
+// ---- the pictures: one <img> each, made when first wanted and kept, swapped for a newer one once it has loaded
+const imgs = new Map();   // slot ("map", "m3", "v:<key>") -> { el, src, next }
+function put(slot, p, z) {
+  let it = imgs.get(slot);
+  if (!it) { it = { el: null, src: "" }; imgs.set(slot, it); }
+  if (it.src === p.img || it.next === p.img) return;
+  it.next = p.img;
+  const el = new Image(); el.alt = ""; el.draggable = false;
+  el.onload = () => {
+    if (it.next !== p.img) return;
+    Object.assign(el.style, { left: p.x + "px", top: p.y + "px", width: p.w + "px", height: p.h + "px", zIndex: z });
+    land.appendChild(el); requestAnimationFrame(() => el.classList.add("on"));
+    const old = it.el; it.el = el; it.src = p.img; it.next = "";
+    if (old) setTimeout(() => old.remove(), 400);
+  };
+  el.src = "/view/" + p.img;
+}
+const meets = (r, x0, y0, x1, y1) => r.x < x1 && r.x + r.w > x0 && r.y < y1 && r.y + r.h > y0;
+// what the view wants loaded: the closer pictures only once zoomed in that far, and only those on screen
+function load() {
+  if (!idx || !idx.map) return;
+  put("map", idx.map, 1);
+  const x0 = v.x, y0 = v.y, x1 = v.x + W() / v.k, y1 = v.y + H() / v.k;
+  if (v.k >= MID_K) for (const m of idx.mid || []) if (meets(m, x0, y0, x1, y1)) put("m" + m.k, m, 2);
+  if (v.k >= TOWN_K) for (const [key, t] of Object.entries(idx.villages || {})) if (meets(t, x0, y0, x1, y1)) put("v:" + key, t, 3);
+  // a town the picture service no longer publishes (hidden or removed) is taken off the land, and a countryside square likewise
+  const mids = new Set((idx.mid || []).map((m) => "m" + m.k));
+  for (const [slot, it] of imgs) {
+    if (slot.startsWith("v:") ? Object.hasOwn(idx.villages || {}, slot.slice(2)) : slot === "map" || mids.has(slot)) continue;
+    if (it.el) it.el.remove(); it.next = ""; imgs.delete(slot);
+  }
+  for (const [slot, it] of imgs) if (it.el) {   // a closer picture not wanted at this scale is hidden (kept for zooming back)
+    const show = slot === "map" || (slot[0] === "m" && v.k >= MID_K * 0.85) || (slot.startsWith("v:") && v.k >= TOWN_K * 0.85);
+    it.el.style.display = show ? "" : "none";
+  }
+}
+
+// ---- the view
+function bounds() { const m = idx.map; return { kMin: Math.max(W() / m.w, H() / m.h), m }; }
+function clamp() {
+  if (!idx || !idx.map) return;
+  const { kMin, m } = bounds();
+  v.k = Math.min(Math.max(v.k, kMin), MAX_K);
+  v.x = Math.min(Math.max(v.x, m.x), m.x + m.w - W() / v.k); v.y = Math.min(Math.max(v.y, m.y), m.y + m.h - H() / v.k);
+}
+function place() {
+  clamp();
+  land.style.transform = `scale(${v.k}) translate(${-v.x}px, ${-v.y}px)`;
+  const show = v.k < TOWN_K;
+  for (const el of labels.children) { el.style.left = ((el._x - v.x) * v.k) + "px"; el.style.top = ((el._y - v.y) * v.k) + "px"; el.style.opacity = show ? 1 : 0; el.style.pointerEvents = show ? "auto" : "none"; }
+  load(); track();
+}
+function lookAt(x, y, k) { v.k = k; v.x = x - W() / 2 / k; v.y = y - H() / 2 / k; place(); }
+let anim = 0;
+function flyTo(x, y, k) {   // a short glide, so you see where you are going
+  const a = { x: v.x + W() / 2 / v.k, y: v.y + H() / 2 / v.k, k: v.k }, t0 = performance.now(), id = ++anim;
+  const step = (now) => {
+    if (id !== anim) return;
+    const t = Math.min(1, (now - t0) / 650), e = t * t * (3 - 2 * t), k1 = Math.exp(Math.log(a.k) + (Math.log(k) - Math.log(a.k)) * e);
+    lookAt(a.x + (x - a.x) * e, a.y + (y - a.y) * e, k1);
+    if (t < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+function zoomAt(sx, sy, f) {
+  anim++;
+  const lx = v.x + sx / v.k, ly = v.y + sy / v.k;
+  v.k *= f; clamp(); v.x = lx - sx / v.k; v.y = ly - sy / v.k; place();
+}
+function overview() { const { kMin, m } = bounds(); flyTo(m.x + m.w / 2, m.y + m.h / 2, kMin); }
+function enter(key) {
+  const t = (idx.map.tags || []).find((t) => t.key === key); if (!t) return;
+  flyTo(t.cx, t.cy - 30, Math.max(1, v.k));
+}
+
+// ---- which town is in the middle of the screen, once you are close: the panel and the address name it
+function ago(t) { const s = Math.max(0, Date.now() / 1000 - t); return s < 90 ? `${Math.round(s)} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`; }
+function track() {
+  let k = "";
+  if (idx && v.k >= TOWN_K * 0.85) {
+    const cx = v.x + W() / 2 / v.k, cy = v.y + H() / 2 / v.k;
+    let bd = Infinity;
+    for (const t of idx.map.tags || []) { const r = t.r; if (cx > r.x && cx < r.x + r.w && cy > r.y && cy < r.y + r.h) { const d = Math.hypot(cx - t.cx, cy - t.cy); if (d < bd) { bd = d; k = t.key; } } }
+  }
+  if (k === focus) return;
+  focus = k;
+  const h0 = k ? "#v=" + encodeURIComponent(k) : "";
+  if ((location.hash || "") !== h0) history.replaceState(null, "", location.pathname + location.search + h0);
+  panel();
+}
+function panel() {
+  if (!idx || !idx.map) return;
+  const tags = idx.map.tags || [], live = tags.reduce((s, t) => s + t.live, 0), vil = focus && idx.villages[focus];
+  $("back").style.display = focus ? "block" : "none";
+  $("live3d").href = focus ? "/live#v=" + encodeURIComponent(focus) : "/live";
+  if (focus) { const t = tags.find((t) => t.key === focus) || {}; $("t1").textContent = t.name || "The village"; $("t2").textContent = t.live ? `${t.live} live session${t.live === 1 ? "" : "s"}` : "quiet"; $("t2").className = t.live ? "live" : ""; }
+  else { $("t1").textContent = "The Kingdom of Claude"; $("t2").textContent = `${tags.length} villages  ·  ${live} live session${live === 1 ? "" : "s"}`; $("t2").className = live ? "live" : ""; }
+  $("clock").textContent = "picture from " + ago((vil || idx.map).t);
+}
+function tagsUp() {
+  labels.innerHTML = "";
+  for (const t of idx.map.tags || []) {
+    const el = document.createElement("div"); el.className = "tag"; el._x = t.x; el._y = t.y;
+    el.innerHTML = `<b></b><span class="${t.live ? "live" : ""}"></span>`;
+    el.querySelector("b").textContent = t.name; el.querySelector("span").textContent = t.live ? `${t.live} live` : "";
+    if (!t.live) el.querySelector("span").remove();
+    el.onclick = () => enter(t.key);
+    labels.appendChild(el);
+  }
+}
+
+let first = true, tagSig = "";
+async function poll() {
+  try {
+    const r = await fetch("/view/index.json", { cache: "no-cache" });   // (asked each time; "not modified" costs nothing)
+    if (r.status === 401) { location.replace("/login?next=" + encodeURIComponent(location.pathname + location.search)); return; }   // signed out: sign in again
+    if (!r.ok) throw 0;
+    const n = await r.json();
+    if (!n.map || n.v !== 2) throw 0;
+    idx = n;
+    const ts = JSON.stringify(idx.map.tags); if (ts !== tagSig) { tagSig = ts; tagsUp(); }
+    $("msg").textContent = "";
+    if (first) {   // the address may name a town: open on it, else on the whole map
+      first = false;
+      const t = (idx.map.tags || []).find((t) => t.key === want());
+      if (t) lookAt(t.cx, t.cy - 30, 1); else { const { kMin, m } = bounds(); lookAt(m.x + m.w / 2, m.y + m.h / 2, kMin); }
+    }
+    place(); panel();
+  } catch { if (!idx) location.replace("/live"); }   // no pictures yet (the service is not running): the full page
+}
+$("back").onclick = overview;
+addEventListener("resize", () => place());
+addEventListener("keydown", (e) => { if (e.key === "Escape" && focus && !(live && live.on)) overview(); });
+
+// drag, wheel and pinch
+const pts = new Map(); let pinch = null, moved = 0;
+stage.addEventListener("pointerdown", (e) => { stage.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); moved = 0; anim++; stage.classList.add("dragging"); });
+stage.addEventListener("pointermove", (e) => {
+  if (!pts.has(e.pointerId)) return;
+  const [px, py] = pts.get(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]);
+  if (pts.size === 2) {
+    const [a, b] = [...pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]), mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+    if (pinch) { v.x -= (mx - pinch.mx) / v.k; v.y -= (my - pinch.my) / v.k; zoomAt(mx, my, d / pinch.d); }
+    pinch = { d, mx, my }; moved += 99;
+  } else { v.x -= (e.clientX - px) / v.k; v.y -= (e.clientY - py) / v.k; moved += Math.abs(e.clientX - px) + Math.abs(e.clientY - py); place(); }
+});
+const up = (e) => { pts.delete(e.pointerId); pinch = null; if (!pts.size) stage.classList.remove("dragging"); };
+stage.addEventListener("pointerup", up); stage.addEventListener("pointercancel", up);
+stage.addEventListener("wheel", (e) => { e.preventDefault(); zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
+// a click on the map near a town, from afar, flies in to it
+stage.addEventListener("click", (e) => {
+  if (moved > 6 || !idx || v.k >= TOWN_K) return;
+  const x = v.x + e.clientX / v.k, y = v.y + e.clientY / v.k;
+  let best = null, bd = 90 / v.k;
+  for (const t of idx.map.tags || []) { const d = Math.hypot(t.cx - x, t.cy - y); if (d < bd) { bd = d; best = t; } }
+  if (best) enter(best.key);
+});
+poll(); setInterval(poll, 5000);
+
+// ---- the live view: the Mac that serves the site runs the full page for this screen and sends it as moving
+// pictures; this page only shows them and sends back drags, clicks and zooms. The still pictures above show at once
+// and stay as the fallback: while the live view loads, if the Mac is busy with other viewers, or if it drops.
+let live = null, liveTry = 0;
+const liveImg = $("live"), pad = $("livepad");
+async function startLive() {
+  if (live || !idx || Date.now() - liveTry < 60e3 || document.hidden) return;
+  liveTry = Date.now();
+  const at = { x: v.x + W() / 2 / v.k, y: v.y + H() / 2 / v.k, k: v.k, key: focus };
+  let id;
+  try {
+    const r = await fetch("/stream/new", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ w: W(), h: H(), dpr: devicePixelRatio || 1, at }) });
+    if (!r.ok) return; id = (await r.json()).id; if (!id) return;
+  } catch { return; }
+  live = { id, q: [], on: false };
+  for (let i = 0; i < 300 && live && live.id === id; i++) {   // the page takes a few seconds to build on the Mac
+    try { const st = await (await fetch(`/stream/${id}/state`, { cache: "no-store" })).json(); if (st.ready && st.frames > 0) break; if (st.error) { stopLive(); return; } } catch { stopLive(); return; }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  if (!live || live.id !== id) return;
+  // where you have got to on the pictures meanwhile, so the live view opens just there
+  live.q.push({ t: "size", w: W(), h: H(), dpr: devicePixelRatio || 1 });
+  liveImg.onload = () => { if (live && !live.on) { live.on = true; document.body.classList.add("live"); } };
+  liveImg.onerror = () => stopLive();
+  liveImg.src = `/stream/${id}/mjpeg`;
+}
+function stopLive() {
+  if (!live) return;
+  const id = live.id; live = null;
+  document.body.classList.remove("live"); liveImg.removeAttribute("src");
+  navigator.sendBeacon && navigator.sendBeacon(`/stream/${id}/close`, "");
+}
+// input: gathered and sent a few dozen times a second
+function send(e) { if (live && live.on) live.q.push(e); }
+setInterval(() => {
+  if (!live || !live.q.length) return;
+  const ev = live.q.splice(0); fetch(`/stream/${live.id}/in`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ev }) }).catch(() => {});
+}, 33);
+const lp = new Map(); let lpinch = null;
+pad.addEventListener("pointerdown", (e) => { pad.setPointerCapture(e.pointerId); lp.set(e.pointerId, [e.clientX, e.clientY]); if (lp.size === 1) send({ t: "down", x: e.clientX, y: e.clientY }); else { send({ t: "up", x: e.clientX, y: e.clientY }); lpinch = null; } });
+pad.addEventListener("pointermove", (e) => {
+  if (!lp.has(e.pointerId)) { if (e.pointerType === "mouse") send({ t: "move", x: e.clientX, y: e.clientY, b: 0 }); return; }
+  lp.set(e.pointerId, [e.clientX, e.clientY]);
+  if (lp.size === 2) {   // a pinch: a zoom step in or out each time the fingers spread or close by a quarter
+    const [a, b] = [...lp.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]), mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+    if (!lpinch) lpinch = d; else if (d / lpinch > 1.25 || d / lpinch < 0.8) { send({ t: "wheel", x: mx, y: my, dy: d > lpinch ? -1 : 1 }); lpinch = d; }
+  } else send({ t: "move", x: e.clientX, y: e.clientY, b: 1 });
+});
+const lup = (e) => { if (!lp.has(e.pointerId)) return; lp.delete(e.pointerId); if (!lp.size) send({ t: "up", x: e.clientX, y: e.clientY }); lpinch = null; };
+pad.addEventListener("pointerup", lup); pad.addEventListener("pointercancel", lup);
+let lwheel = 0;
+pad.addEventListener("wheel", (e) => { e.preventDefault(); const now = performance.now(); if (now - lwheel < 150 || Math.abs(e.deltaY) < 2) return; lwheel = now; send({ t: "wheel", x: e.clientX, y: e.clientY, dy: e.deltaY }); }, { passive: false });
+addEventListener("keydown", (e) => { if (live && live.on && ["Escape", "F5", "F6"].includes(e.key)) { e.preventDefault(); send({ t: "key", key: e.key }); } });
+addEventListener("resize", () => send({ t: "size", w: W(), h: H(), dpr: devicePixelRatio || 1 }));
+addEventListener("pagehide", stopLive);
+document.addEventListener("visibilitychange", () => { if (document.hidden) stopLive(); });
+// a live view that has ended on the Mac (restarted, or closed) gives way to the pictures, and a new one is asked for
+setInterval(async () => {
+  if (!live || !live.on) return;
+  const id = live.id;
+  try { const st = await (await fetch(`/stream/${id}/state`, { cache: "no-store" })).json(); if (st.error && live && live.id === id) { stopLive(); liveTry = 0; } } catch { /* the server restarting */ }
+}, 5000);
+setInterval(startLive, 5000); setTimeout(startLive, 800);
+</script>
+</body>
+</html>

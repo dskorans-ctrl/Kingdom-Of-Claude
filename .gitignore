@@ -1,0 +1,22 @@
+.DS_Store
+Thumbs.db
+
+# AI tooling
+.claude/
+.specstory/
+
+# Dependencies & build output
+node_modules/
+.next/
+
+# Environment
+.env*
+
+# Kingdom of Claude local data: everything the collector, server and renderer write, and your own config
+data/
+config/projects.json
+.codex/
+__pycache__/
+data/.*.tmp
+data/render-proxy.secret
+data/config-last-good.json

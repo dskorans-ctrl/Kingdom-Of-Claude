@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Template. Install with the command in README.md ("Start at login"), which fills in the paths. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.kingdomofclaude.web</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>__PYTHON__</string>
+		<string>__REPO__/web/serve.py</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>__REPO__</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>30</integer>
+	<key>StandardOutPath</key>
+	<string>__HOME__/Library/Logs/kingdom-of-claude-web.log</string>
+	<key>StandardErrorPath</key>
+	<string>__HOME__/Library/Logs/kingdom-of-claude-web.log</string>
+</dict>
+</plist>
