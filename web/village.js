@@ -8410,17 +8410,52 @@ class Traveller {
     this.cart = r() < 0.4; this.load = r.int(6); this.row = r.int(18); this.speed = this.cart ? 19 : 24;
     this.take(roads[r.int(roads.length)], -1); this.i = r.int(Math.max(1, this.pts.length - 1)); this.x = this.pts[this.i].x; this.y = this.pts[this.i].y;
     this.wait = r.range(0, 3); this.anim = 0; this.face = 0; this.flip = false;
+    this.v = 0; this.odo = 0; this.gait = "s"; this.fr = 0; this.spot = null; this.held = 0; this.pushOn = 0;
   }
   take(pts, from) { this.pts = pts; this.dir = from === 0 ? 1 : from > 0 ? -1 : (this.rng() < 0.5 ? 1 : -1); this.i = from === 0 ? 0 : from > 0 ? pts.length - 1 : 0; }
   update(dt, roads) {
-    if (this.wait > 0) { this.wait -= dt; return; }
+    if (this.wait > 0) { this.wait -= dt; this.v = 0; this.gait = "s"; return; }
     this.gone = false;
+    if (this.spot && this.dir < 0) this.spot = null;   // off again from its place in the square: the place is free for another
     const j = this.i + this.dir, t = this.pts[j];
     if (!t) { this.end(roads); return; }
-    const dx = t.x - this.x, dy = t.y - this.y, d = Math.hypot(dx, dy), step = this.speed * dt;
-    if (d > 0.01) { const du = dy + dx / 2, dv = dy - dx / 2; this.face = Math.abs(du) > Math.abs(dv) ? (du > 0 ? 0 : 2) : (dv > 0 ? 1 : 3); this.flip = dx < 0; }
-    if (d <= step) { this.x = t.x; this.y = t.y; this.i = j; } else { this.x += dx / d * step; this.y += dy / d * step; }
+    const dx = t.x - this.x, dy = t.y - this.y, d = Math.hypot(dx, dy);
+    if (d > 0.01) { const du = dy + dx / 2, dv = dy - dx / 2; this.face = Math.abs(du) > Math.abs(dv) ? (du > 0 ? 0 : 2) : (dv > 0 ? 1 : 3); this.flip = dx < 0;
+      // (a cart is drawn heading one of four ways: going slantwise past a fountain or a stall in a town, the one of the two
+      // nearest that keeps its horse out of it)
+      if (this.cart && this.inTown && Math.abs(du) > 0.01 && Math.abs(dv) > 0.01 && this.hits(this.face)) { const alt = Math.abs(du) > Math.abs(dv) ? (dv > 0 ? 1 : 3) : (du > 0 ? 0 : 2); if (!this.hits(alt)) this.face = alt; } }
+    // a cart's horse gallops along the open road and walks through a town's streets; anyone in a town waits for
+    // whoever stands or goes in front of them rather than going through them
+    let want = this.cart ? (this.inTown ? 19 : 46) : this.speed;
+    if (this.inTown && dt > 0) { this.pushOn -= dt; if (this.pushOn <= 0 && this.blocked()) { this.held += dt; want = 0; if (this.held > 3) { this.held = 0; this.pushOn = 2.5; } } else if (want) this.held = 0; }
+    this.v = want > this.v ? Math.min(want, this.v + (this.cart ? 30 : 80) * dt) : Math.max(want, this.v - 90 * dt);
+    const step = this.v * dt;
+    if (d <= step) { this.x = t.x; this.y = t.y; this.i = j; this.odo += d; } else { this.x += dx / d * step; this.y += dy / d * step; this.odo += step; }
     this.anim += dt;
+    if (this.cart) { this.gait = this.v < 1 ? "s" : this.v > (this.gait === "g" ? 26 : 32) ? "g" : "w"; this.fr = this.gait === "g" ? Math.floor(this.odo / 6) % 4 : this.gait === "w" ? Math.floor(this.odo / 3.2) % 4 : 0; }
+  }
+  // would this cart, heading face f, stand in something (its horse ahead or the wagon behind)?
+  hits(f) {
+    for (let k = -3; k <= 5; k++) { const p = alongUV(this, f, k * 5);
+      for (const sd of solidsNear(p.x, p.y)) if (Math.hypot(p.x - sd.x, (p.y - sd.y) * 2) < sd.r - 2) return true; }
+    return false;
+  }
+  // is someone standing or going in the way just ahead (in the same town)?
+  blocked() {
+    const me = UVOF(this), h = FACE_UV[this.face], front = this.cart ? 27 : 3, half = this.cart ? 6.5 : 2.5;
+    for (const o of world.travellers) {
+      if (o === this || o.gone || !(o.inTown || o.spot) || Math.abs(o.x - this.x) > 90 || Math.abs(o.y - this.y) > 60) continue;
+      const q = UVOF(o), oh = FACE_UV[o.face], ob = o.cart ? 27 : 3, oh2 = o.cart ? 6.5 : 2.5;
+      // the other's body, sampled along its length, against the stretch just ahead of this one's front
+      for (let s = -ob; s <= ob; s += 4.5) {
+        const ru = q.u + oh[0] * s - me.u, rv = q.v + oh[1] * s - me.v, al = ru * h[0] + rv * h[1], lat = -ru * h[1] + rv * h[0];
+        if (al > front && al < front + 14 && Math.abs(lat) < half + oh2 + 1) {
+          if (o.wait <= 0 && o.v > 0 && o.blockedBy === this && world.travellers.indexOf(o) < world.travellers.indexOf(this)) continue;   // (two in each other's way: the one that came first goes on)
+          this.blockedBy = o; return true;
+        }
+      }
+    }
+    this.blockedBy = null; return false;
   }
   end(roads) {   // at the end of a road: rest a while, then go on along another that starts here, or turn back
     this.wait = onBridgeDeck(this.x, this.y) ? 0 : this.rng.range(2, 7);   // never a halt out on a bridge
@@ -8430,13 +8465,14 @@ class Traveller {
     const here = V(this.x, this.y), next = [];
     for (const r of roads) { if (r === this.pts) continue; if (dist(r[0], here) < 90) next.push([r, 0]); else if (dist(r[r.length - 1], here) < 90) next.push([r, 1]); }
     if (this.inTown) {   // through the town: out at a gate straight onto the road there; in the square a rest, then back the way it came
+      if (this.spot) { this.wait = this.rng.range(6, 14); this.dir = -this.dir; return; }   // at its own place in the square
       if (next.length) { const [r, e] = next[this.rng.int(next.length)]; this.inTown = false; this.wait = 0; this.take(r, e); this.i -= this.dir; }   // (walks on to the road's end from where the street left it: no leap)
       else this.dir = -this.dir;
       return;
     }
     // a road ends at a town's edge (often on the bridge before its gate): the traveller goes on in along the streets,
     // to the square or right through and out by another road, never stopping at the road's end and turning round
-    const via = townWay(here, roads, this.rng);
+    const via = townWay(here, roads, this.rng, this);
     if (via) { this.inTown = true; this.wait = 0; this.pts = via; this.i = 0; this.dir = 1; return; }
     if (next.length && this.rng() < 0.8) { const [r, e] = next[this.rng.int(next.length)]; this.take(r, e); if (dist(r[this.i], here) > 3) this.i -= this.dir; this.wait = 0; }   // (on along the next road without a halt: no row of carts standing where the ways meet)
     else this.dir = -this.dir;
@@ -8448,19 +8484,142 @@ function onBridgeDeck(x, y) {
   for (const b of bs) { const px = x - b.x, py = (y - b.y) * 2; if (Math.abs(px * b.dx + py * b.dy) < b.len / 2 + 14 && Math.abs(-px * b.dy + py * b.dx) < b.hw + 8) return true; }
   return false;
 }
+const FACE_UV = [[1, 0], [0, 1], [-1, 0], [0, -1]];   // a traveller's heading on the ground, by its face
 // the way on from a road's end at a town's edge: along the town's streets to another of its exits that a road leaves
-// from, or to the middle of the town
-function townWay(here, roads, rng) {
+// from, or to the middle of the town (to a place of its own there: see squareSpots)
+function townWay(here, roads, rng, tr) {
   for (const st of world.settlements || []) {
     if (!st.graph || !st.exits) continue;
     const ex = Object.values(st.exits), from = ex.find((e) => dist(e, here) < 12); if (!from) continue;
     const g = st.graph, outs = ex.filter((e) => e !== from && roads.some((r) => dist(r[0], e) < 90 || dist(r[r.length - 1], e) < 90));
     let mid = g.nearest(st.center); if (onBridgeDeck(g.pts[mid].x, g.pts[mid].y)) mid = -1;
-    const to = outs.length && (mid < 0 || rng() < 0.7) ? g.nearest(outs[rng.int(outs.length)]) : mid; if (to < 0) return null;
+    let to = outs.length && (mid < 0 || rng() < 0.7) ? g.nearest(outs[rng.int(outs.length)]) : mid; if (to < 0) return null;
     // (a cart keeps to the lanes: not over a waypoint that lies under a fountain or a stall, if there is another way)
     if (!g.under) { g.under = new Set(); g.pts.forEach((q, i) => { if (solidsNear(q.x, q.y).some((sd) => Math.hypot(q.x - sd.x, (q.y - sd.y) * 2) < sd.r + 4)) g.under.add(i); }); }
-    const a0 = g.nearest(from); let way = g.under.size ? g.route(a0, to, g.under) : []; if (way.length < 2) way = g.route(a0, to);
-    return way.length > 1 ? deckWay(roundSolids(way)) : null;
+    const a0 = g.nearest(from), mg = tr && tr.cart ? 9 : 0;
+    if (to === mid && tr) {   // to the square: to a free place there, clear of the well or fountain and of everyone else; none free, on through the town or back
+      const w = spotWay(st, g, a0, tr, rng); if (w) return w;
+      if (!outs.length) return null;
+      to = g.nearest(outs[rng.int(outs.length)]);
+    }
+    let way = g.under.size ? g.route(a0, to, g.under) : []; if (way.length < 2) way = g.route(a0, to);
+    if (way.length < 2) return null;
+    way = deckWay(roundSolids(way, mg));
+    if (tr && crossesSpots(way, tr, tr.cart ? 6.5 : 2.5)) { const w2 = deckWay(roundSolids(way, mg, spotSolids(tr))); if (!crossesSpots(w2, tr, tr.cart ? 6.5 : 2.5)) way = w2; }   // (round the carts standing in the square, too)
+    return way;
+  }
+  return null;
+}
+// Room to stand in a town's square, for a traveller who stops there: places round the well, fountain, cross or statue,
+// clear of it and of every stall, bench, cart and knot of people, and inside the square. A cart's place is a strip as
+// long as the cart and its horse both ways (it turns about there to go back), with a straight run in to it along its
+// heading; one on foot needs only a spot. Found once a town; which are taken is asked when someone comes (spotFree).
+const CART_LEN = 27, CART_HALF = 6.5, SPOT_ROOM = { garden: 9, stall: 5, bush: 3, tree: 4, fountain: 3, bench: 4 };   // (what reaches out past the round a walker steps: a flower bed's square corners, a stall's awning)
+function inHouse(p) {
+  if (!world._feetIdx) roundHouses([V(0, 0)]);
+  const l = world._feetIdx.get(Math.floor(p.x / 160) * 65536 + Math.floor(p.y / 160));
+  if (l) for (const g of l) if (p.x > g.x0 && p.x < g.x1 && p.y > g.y0 && p.y < g.y1 && pointInPoly(p, g.q)) return true;
+  return false;
+}
+const alongUV = (p, f, s, w = 0) => { const h = FACE_UV[f], q = UVOF(p); return ISO(q.u + h[0] * s - h[1] * w, q.v + h[1] * s + h[0] * w); };
+function squareSpots(st) {
+  if (st._spots) return st._spots;
+  const pl = (world.ground.plazas || []).find(([c, rx, ry]) => Math.hypot((st.center.x - c.x) / rx, (st.center.y - c.y) / ry) < 0.6);
+  const c = pl ? pl[0] : st.center, rx = pl ? pl[1] : 60, ry = pl ? pl[2] : 30;
+  // everything standing in and round the square, each with the room it takes: the walkers' rounds (solidOf), widened for
+  // a flower bed's corners and a stall's awning, and the small things they step over (baskets, pots, hens, a lamp), and people
+  const things = [];
+  for (const o of world.objects) {
+    if (Math.abs(o.x - c.x) > rx * 1.4 + 60 || Math.abs(o.y - c.y) > ry * 1.4 + 60) continue;
+    const sd = solidOf(o);
+    if (sd) things.push({ x: sd.x, y: sd.y, r: sd.r + (SPOT_ROOM[sd.kind] || 0) });
+    else if (o.type === "prop" && !o.yard) things.push({ x: o.px ?? o.x, y: o.py ?? o.y, r: 7 });
+    else if (o.type === "folk") things.push({ x: o.x, y: o.y, r: 5 });
+    else if (o.type === "bush" || o.type === "forest") things.push({ x: o.x, y: o.y - 1, r: o.type === "bush" ? 9 : 12 });
+    else if (o.type === "lamp" || o.type === "post") things.push({ x: o.x, y: o.y, r: 4 });
+    else if (o.type === "campfire" || o.type === "pile" || o.type === "rack" || o.type === "station" || o.type === "pen") things.push({ x: o.x, y: o.y - (o.type === "campfire" ? 4 : 0), r: o.type === "pen" ? 30 : o.type === "campfire" ? 24 : 16 });   // (a camp's fire and its seats round it, a woodpile, a rack)
+  }
+  const clear = (p, m, inSq) => {
+    if (inSq && Math.hypot((p.x - c.x) / rx, (p.y - c.y) / ry) > 1.25) return false;   // (in the square, or on the open paving at its edge)
+    for (const sd of things) if (Math.abs(p.x - sd.x) < sd.r + m && Math.hypot(p.x - sd.x, (p.y - sd.y) * 2) < sd.r + m) return false;
+    return !inHouse(p);
+  };
+  const S = { cart: [], foot: [], c, rx, ry };
+  for (let ri = 0; ri < 8; ri++) { const ring = 0.28 + ri * 0.12;
+    for (let k = 0; k < 28; k++) {
+      const a = (k + ri * 0.5) / 28 * Math.PI * 2, p = V(Math.round(c.x + Math.cos(a) * rx * ring), Math.round(c.y + Math.sin(a) * ry * ring));
+      if (clear(p, 4, true)) S.foot.push({ x: p.x, y: p.y, face: -1, ring: ri });
+      for (let f = 0; f < 4; f++) {
+        let ok = true;
+        for (let s = -CART_LEN; s <= CART_LEN && ok; s += 4.5) for (const w of [-CART_HALF, 0, CART_HALF]) if (!clear(alongUV(p, f, s, w), 2, true)) { ok = false; break; }
+        for (let s = -CART_LEN - 4.5; s >= -CART_LEN - 24 && ok; s -= 4.5) for (const w of [-CART_HALF, 0, CART_HALF]) if (!clear(alongUV(p, f, s, w), 2, false)) { ok = false; break; }   // (and the run in)
+        if (ok) { const ap = alongUV(p, f, -CART_LEN - 10); S.cart.push({ x: p.x, y: p.y, face: f, ring: ri, ap: V(Math.round(ap.x), Math.round(ap.y)) }); }
+      }
+    }
+  }
+  return (st._spots = S);
+}
+// the ground a traveller's place takes: sampled points along its length (both ways), on the ground's own axes
+function spotPts(sp) {
+  const q = UVOF(sp); if (sp.face < 0) return [[q.u, q.v]];
+  const h = FACE_UV[sp.face], out = [];
+  for (let s = -CART_LEN; s <= CART_LEN; s += 4.5) for (const w of [-CART_HALF, 0, CART_HALF]) out.push([q.u + h[0] * s - h[1] * w, q.v + h[1] * s + h[0] * w]);
+  return out;
+}
+// is ground point (u, v) within pad of a place?
+function inSpot(sp, u, v, pad) {
+  const q = UVOF(sp), du = u - q.u, dv = v - q.v;
+  if (sp.face < 0) return Math.hypot(du, dv) < 2.5 + pad;
+  const h = FACE_UV[sp.face], al = du * h[0] + dv * h[1], lat = -du * h[1] + dv * h[0];
+  return Math.abs(al) < CART_LEN + pad && Math.abs(lat) < CART_HALF + pad;
+}
+// does a way pass through anyone else's place (half: how wide the one going that way is)?
+function crossesSpots(way, me, half) {
+  const others = world.travellers.filter((o) => o !== me && o.spot);
+  if (!others.length) return false;
+  for (let i = 1; i < way.length; i++) { const a = UVOF(way[i - 1]), b = UVOF(way[i]), n = Math.max(1, Math.ceil(Math.hypot(b.u - a.u, b.v - a.v) / 3));
+    for (let k = 0; k <= n; k++) { const u = a.u + (b.u - a.u) * k / n, v = a.v + (b.v - a.v) * k / n; for (const o of others) if (inSpot(o.spot, u, v, half + 1)) return true; } }
+  return false;
+}
+// the places taken, as things to go round (for roundSolids)
+function spotSolids(me) {
+  const out = [];
+  for (const o of world.travellers) { if (o === me || !o.spot) continue; const sp = o.spot;
+    if (sp.face < 0) { out.push({ x: sp.x, y: sp.y, r: 6, kind: "folk" }); continue; }
+    for (let s = -CART_LEN + 7; s <= CART_LEN - 7; s += 9) { const p = alongUV(sp, sp.face, s); out.push({ x: p.x, y: p.y, r: (CART_HALF + 3) * 1.42, kind: "cart" }); } }
+  return out;
+}
+// is a place free: no one else's place on it, and no one else's way (what is left of it, and back) through it?
+function spotFree(sp, me) {
+  const P = spotPts(sp), half = me.cart ? CART_HALF : 2.5;
+  for (const o of world.travellers) {
+    if (o === me || o.gone) continue;
+    if (o.spot) { const oh = o.cart ? CART_HALF : 2.5; for (const [u, v] of spotPts(o.spot)) if (inSpot(sp, u, v, oh + 2)) return false; }
+    const here = UVOF(o); if (inSpot(sp, here.u, here.v, (o.cart ? CART_LEN : 3) + 2)) return false;
+    if (!o.inTown || !o.pts) continue;
+    const w = o.pts, oh = o.cart ? CART_HALF : 2.5;
+    for (let i = 1; i < w.length; i++) { const a = UVOF(w[i - 1]), b = UVOF(w[i]); if (Math.abs(a.u - P[0][0]) > 300 || Math.abs(a.v - P[0][1]) > 300) continue;
+      const n = Math.max(1, Math.ceil(Math.hypot(b.u - a.u, b.v - a.v) / 3));
+      for (let k = 0; k <= n; k++) if (inSpot(sp, a.u + (b.u - a.u) * k / n, a.v + (b.v - a.v) * k / n, oh + 2)) return false; }
+  }
+  return true;
+}
+// a way from a town's gate to a free place in its square (and the place taken), or null
+function spotWay(st, g, a0, tr, rng) {
+  const S = squareSpots(st), L = tr.cart ? S.cart : S.foot; if (!L.length) return null;
+  const order = L.map((sp, i) => [sp.ring + rng() * 2.5, i]).sort((a, b) => a[0] - b[0]);   // (nearer the middle, mostly)
+  let tries = 0;
+  for (const [, i] of order) {
+    const sp = L[i]; if (!spotFree(sp, tr)) continue;
+    if (++tries > 8) break;
+    const end = tr.cart ? [sp.ap, V(sp.x, sp.y)] : [V(sp.x, sp.y)];
+    const nA = g.nearest(end[0]); let way = g.under && g.under.size ? g.route(a0, nA, g.under) : []; if (way.length < 1) way = g.route(a0, nA);
+    if (!way.length) continue;
+    way = deckWay(roundSolids(way.concat(end), tr.cart ? 9 : 0, spotSolids(tr)));
+    const e = way[way.length - 1], e2 = way[way.length - 2]; if (!e2 || Math.hypot(e.x - sp.x, e.y - sp.y) > 1) continue;
+    if (tr.cart) { const dx = e.x - e2.x, dy = e.y - e2.y, du = dy + dx / 2, dv = dy - dx / 2, f = Math.abs(du) > Math.abs(dv) ? (du > 0 ? 0 : 2) : (dv > 0 ? 1 : 3); if (f !== sp.face) continue; }   // (it must draw up along its place, not across it)
+    if (crossesSpots(way, tr, tr.cart ? CART_HALF : 2.5)) continue;
+    tr.spot = sp; return way;
   }
   return null;
 }
@@ -8510,15 +8669,16 @@ function solidsNear(x, y) {
 // A way on foot or by cart, led round whatever stands in it (a fountain, a well, a stall, a bench, a bed of flowers): a
 // waypoint under one is left out (the square's middle, under its fountain), a stretch that would cut through one goes
 // round its rim on the shorter side, and a way that ends inside one ends at its rim.
-function roundSolids(pts) {
+function roundSolids(pts, mg = 0, extra = null) {   // (mg: how much wider than one walker the one going is, a cart; extra: more things to go round)
   if (!pts || pts.length < 2) return pts;
-  const inS = (p, sd, m) => Math.hypot(p.x - sd.x, (p.y - sd.y) * 2) < sd.r + m;
-  const under = (p) => { for (const sd of solidsNear(p.x, p.y)) if (inS(p, sd, 1)) return sd; return null; };
+  const near = extra && extra.length ? (x, y) => solidsNear(x, y).concat(extra.filter((sd) => Math.abs(sd.x - x) < 160 && Math.abs(sd.y - y) < 160)) : solidsNear;
+  const inS = (p, sd, m) => Math.hypot(p.x - sd.x, (p.y - sd.y) * 2) < sd.r + m + mg;
+  const under = (p) => { for (const sd of near(p.x, p.y)) if (inS(p, sd, 1)) return sd; return null; };
   let P = pts.filter((p, i) => i === 0 || i === pts.length - 1 || !under(p));
   { const a = P[0], sd = under(a);   // (setting out from right beside one: straight out from it first, then on round it)
-    if (sd) { const dx = a.x - sd.x, dy = (a.y - sd.y) * 2, l = Math.hypot(dx, dy) || 1, q = V(sd.x + dx / l * (sd.r + 3), sd.y + dy / l * (sd.r + 3) / 2); q.ok = true; P = [a, q].concat(P.slice(1)); } }
+    if (sd) { const dx = a.x - sd.x, dy = (a.y - sd.y) * 2, l = Math.hypot(dx, dy) || 1, q = V(sd.x + dx / l * (sd.r + 3 + mg), sd.y + dy / l * (sd.r + 3 + mg) / 2); q.ok = true; P = [a, q].concat(P.slice(1)); } }
   { const e = P[P.length - 1], sd = under(e), a = P[P.length - 2];
-    if (sd) { const dx = a.x - sd.x, dy = (a.y - sd.y) * 2, l = Math.hypot(dx, dy) || 1; P = P.slice(0, -1).concat([V(sd.x + dx / l * (sd.r + 2), sd.y + dy / l * (sd.r + 2) / 2)]); } }
+    if (sd) { const dx = a.x - sd.x, dy = (a.y - sd.y) * 2, l = Math.hypot(dx, dy) || 1; P = P.slice(0, -1).concat([V(sd.x + dx / l * (sd.r + 2 + mg), sd.y + dy / l * (sd.r + 2 + mg) / 2)]); } }
   for (let pass = 0; pass < 3; pass++) {
     const out = [P[0]]; let any = false;
     for (let i = 1; i < P.length; i++) {
@@ -8527,17 +8687,17 @@ function roundSolids(pts) {
         const a = out[out.length - 1], ax = a.x, ay = a.y * 2, dx = b.x - ax, dy = b.y * 2 - ay, L2 = dx * dx + dy * dy;
         let hit = null, ht = 2;
         if (L2 > 4 && !(out.length === 1 && b.ok && pass === 0 && under(a))) { const n = Math.max(1, Math.ceil(Math.sqrt(L2) / 70)), seen = new Set();
-          for (let k = 0; k <= n; k++) for (const sd of solidsNear(ax + dx * k / n, (ay + dy * k / n) / 2)) { if (seen.has(sd)) continue; seen.add(sd);
+          for (let k = 0; k <= n; k++) for (const sd of near(ax + dx * k / n, (ay + dy * k / n) / 2)) { if (seen.has(sd)) continue; seen.add(sd);
             const t = Math.max(0, Math.min(1, ((sd.x - ax) * dx + (sd.y * 2 - ay) * dy) / L2)), d = Math.hypot(ax + dx * t - sd.x, ay + dy * t - sd.y * 2);
-            if (d < sd.r + 1 && t < ht && !inS(a, sd, 1) && !inS(b, sd, 1)) { hit = sd; ht = t; } } }
+            if (d < sd.r + 1 + mg && t < ht && !inS(a, sd, 1) && !inS(b, sd, 1)) { hit = sd; ht = t; } } }
         if (!hit) break;
         const sx = hit.x, sy = hit.y * 2, la = Math.hypot(ax - sx, ay - sy), lb = Math.hypot(b.x - sx, b.y * 2 - sy), a0 = Math.atan2(ay - sy, ax - sx);
         let da = Math.atan2(b.y * 2 - sy, b.x - sx) - a0; while (da > Math.PI) da -= Math.PI * 2; while (da < -Math.PI) da += Math.PI * 2;
         const arc = (sg, turn, R) => { const fa = Math.acos(Math.min(1, R / la)), fb = Math.acos(Math.min(1, R / lb)), span = Math.max(0, turn - fa - fb), n = Math.max(1, Math.ceil(span / 0.55)), l = []; for (let k = 0; k <= n; k++) { const an = a0 + sg * (fa + span * k / n), q = V(sx + Math.cos(an) * R, (sy + Math.sin(an) * R) / 2); q.ok = true; l.push(q); } return l; };
         const both = (R) => { const l1 = arc(da < 0 ? -1 : 1, Math.abs(da), R); if (!l1.some(under)) return l1; const l2 = arc(da < 0 ? 1 : -1, Math.PI * 2 - Math.abs(da), R); return l2.some(under) ? null : l2; };
         // the shorter way round; the other way if that runs into the next thing; and if things stand hard against it on both sides (the benches round a fountain), round them too
-        let l = both(hit.r + 3);
-        if (!l) { let R2 = hit.r; for (const s2 of solidsNear(hit.x, hit.y)) { if (s2 === hit) continue; const d2 = Math.hypot(s2.x - hit.x, (s2.y - hit.y) * 2); if (d2 < hit.r + s2.r + 7) R2 = Math.max(R2, d2 + s2.r); } l = both(R2 + 3) || arc(da < 0 ? -1 : 1, Math.abs(da), R2 + 3); }
+        let l = both(hit.r + 3 + mg);
+        if (!l) { let R2 = hit.r; for (const s2 of near(hit.x, hit.y)) { if (s2 === hit) continue; const d2 = Math.hypot(s2.x - hit.x, (s2.y - hit.y) * 2); if (d2 < hit.r + s2.r + 7) R2 = Math.max(R2, d2 + s2.r); } l = both(R2 + 3 + mg) || arc(da < 0 ? -1 : 1, Math.abs(da), R2 + 3 + mg); }
         out.push(...l); any = true;
       }
       out.push(b);
@@ -10110,8 +10270,16 @@ function draw(dt, dpr, vs) {
       const t = o.tr, x = Math.round(t.x), y = Math.round(t.y - bridgeLift(t.x, t.y));
       if (t.cart) {
         A3.detail(sharp ? "hi" : "lo"); const sp = A3.cart(t.face, t.load, ss); if (!sp) continue;
-        if (sp.shadow) { ctx.globalAlpha = (0.3 + 0.28 * day) * (1 - 0.75 * overcast()) * (ss === "winter" ? 0.62 : 1); { const B2 = ctx.getTransform(); castShadow(ctx, t, sp, x, y, sunTurn(), B2); ctx.setTransform(B2); } ctx.globalAlpha = 1; }
-        ctx.drawImage(sp.c, x + sp.ox, y + sp.oy - (t.wait > 0 ? 0 : Math.floor(t.anim * 4) % 2 * 0.5), sp.w, sp.h);
+        // the horse is its own picture, in the frame of its stride: made a frame or two at a time, and until one is made
+        // the last it was drawn in (or standing)
+        const hk = t.face + "|" + t.load + "|" + ss + "|" + A3.OUT;
+        let hs = A3.cartHorsePeek(t.face, t.load, ss, t.gait, t.fr) || A3.cartHorse(t.face, t.load, ss, t.gait, t.fr);
+        if (!hs && t._hk === hk) hs = t._hs; if (!hs) hs = A3.cartHorsePeek(t.face, t.load, ss) || A3.cartHorse(t.face, t.load, ss); if (!hs) continue;
+        t._hs = hs; t._hk = hk;
+        const hv = FACE_UV[t.face], hp = ISO(hv[0] * 13, hv[1] * 13), hx = x + hp.x, hy = y + hp.y, jolt = t.gait === "s" ? 0 : t.gait === "g" ? (t.fr % 2) * 0.6 : Math.floor(t.odo / 4) % 2 * 0.4;
+        if (sp.shadow) { ctx.globalAlpha = (0.3 + 0.28 * day) * (1 - 0.75 * overcast()) * (ss === "winter" ? 0.62 : 1); { const B2 = ctx.getTransform(); castShadow(ctx, t, sp, x, y, sunTurn(), B2); if (hs.shadow) castShadow(ctx, t, hs, hx, hy, sunTurn(), B2); ctx.setTransform(B2); } ctx.globalAlpha = 1; }
+        const wagon = () => ctx.drawImage(sp.c, x + sp.ox, y + sp.oy - jolt, sp.w, sp.h), horse = () => ctx.drawImage(hs.c, hx + hs.ox, hy + hs.oy, hs.w, hs.h);
+        if (t.face < 2) { wagon(); horse(); } else { horse(); wagon(); }   // (the nearer one last)
       } else {   // a traveller on foot, a pack on the back and a staff in hand
         figShadow(ctx, x, y, day);
         const pose = t.wait > 0 ? 0 : 4 + (Math.floor(t.anim * 5) % 2), bob = t.wait > 0 ? 0 : (Math.floor(t.anim * 6) % 2 ? 0 : -1);

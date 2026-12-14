@@ -1679,40 +1679,64 @@ const A3 = (() => {
     o.anchor = [0, 0];
     return o;
   }
-  // a horse (or a grey donkey), standing or in its stride, heading +u; harnessed between shafts when hitched
-  function horseModel(m, u0, coat, step, harness) {
+  // a horse (or a grey donkey), heading +u; harnessed between shafts when hitched. gait: "s" standing square, "w" a
+  // four-beat walk, "g" a gallop; fr: which of its four frames. Each leg is a hip, a knee (a fore knee bends forward,
+  // a hind hock back) and a fetlock set where that frame puts the hoof; the body rises in the gallop's leaps and rocks
+  // fore and aft, the neck reaches out and the tail streams behind.
+  const HORSE_GAIT = {
+    // [fore -v, fore +v, hind -v, hind +v]: [hoof fore/aft of the hip, hoof height]; lift; pitch (nose up +); head reach
+    g: [
+      { L: [[4.2, 2.0], [3.2, 2.8], [-4.0, 2.2], [-3.0, 3.0]], lift: 1.2, pitch: 0, reach: 1 },    // stretched out in the air
+      { L: [[2.6, 1.4], [1.0, 3.4], [1.4, 0], [0.2, 0]], lift: 0.1, pitch: 0.05, reach: 0.6 },     // the hinds come down under it
+      { L: [[0.6, 0], [-0.9, 0], [-2.4, 1.6], [-1.2, 0.3]], lift: -0.2, pitch: -0.06, reach: 0.8 }, // the fores take its weight
+      { L: [[-1.6, 3.8], [-0.6, 3.0], [2.4, 3.0], [1.6, 3.8]], lift: 1.0, pitch: 0.02, reach: 0.4 }, // gathered up under it
+    ],
+  };
+  { const w = []; for (let f = 0; f < 4; f++) { const L = [0.25, 0.75, 0, 0.5].map((o) => { const a = (f / 4 + o) * Math.PI * 2; return [1.8 * Math.sin(a), 1.4 * Math.max(0, Math.cos(a))]; }); w.push({ L, lift: 0, pitch: 0, reach: 0, nod: Math.cos(f / 2 * Math.PI) * 0.4 }); } HORSE_GAIT.w = w; }
+  HORSE_GAIT.s = [{ L: [[0.4, 0], [-0.2, 0], [-0.3, 0], [0.3, 0]], lift: 0, pitch: 0, reach: 0 }];
+  function horseModel(m, u0, coat, gait, fr, harness) {
     const hide = fl(coat), dark = fl(mul(coat, 0.55)), sock = fl([226, 220, 206]), hoof = fl([46, 38, 32]), mane = fl(coat[0] > 180 ? [120, 116, 110] : [40, 30, 26]);
-    const U = (u) => u0 + u;
-    blob(m, [U(0), 0, 11], 6.6, 2.7, 2.9, hide, 10, 5);                // the barrel of the body
-    blob(m, [U(4.6), 0, 11.6], 2.8, 2.5, 3.0, hide, 8, 4);             // chest and shoulder
-    blob(m, [U(-4.6), 0, 11.4], 2.9, 2.6, 2.9, hide, 8, 4);            // the rump
-    const legs = [[4.4, -1.3, step], [4.4, 1.3, -step], [-4.6, -1.3, -step], [-4.6, 1.3, step]];
-    for (const [u, v, s] of legs) {
-      limb(m, [U(u), v, 10], [U(u + s * 0.8), v, 4.8], 1.4, hide, 1.0);
-      limb(m, [U(u + s * 0.8), v, 4.8], [U(u + s * 1.3), v, 1.1], 0.95, u > 0 && coat[0] < 180 ? sock : hide, 0.85);
-      limb(m, [U(u + s * 1.3), v, 1.1], [U(u + s * 1.3 + 0.2), v, 0], 1.0, hoof);
-    }
-    limb(m, [U(5.6), 0, 12.6], [U(8.6), 0, 17.6], 2.6, hide, 1.9);      // the neck, arched up
-    limb(m, [U(5.4), 0, 14.6], [U(8.2), 0, 18.6], 0.7, mane, 0.6);     // its mane
-    limb(m, [U(8.4), 0, 18.4], [U(11.6), 0, 15.6], 2.1, hide, 1.3);    // the head, nose down
-    blob(m, [U(11.6), 0, 15.5], 0.9, 0.85, 0.9, dark, 6, 3);           // the muzzle
-    if (coat[0] < 180) limb(m, [U(9.6), 0, 17.6], [U(11.4), 0, 16.1], 0.5, sock, 0.4);   // a white blaze
-    for (const v of [-0.6, 0.6]) limb(m, [U(8.4), v, 19], [U(8.2), v * 1.3, 20.6], 0.45, hide, 0.2);   // ears
-    limb(m, [U(-7), 0, 12.4], [U(-8.6), 0, 6.4], 1.0, mane, 0.7);       // the tail
+    const G = (HORSE_GAIT[gait] || HORSE_GAIT.s), F = G[fr % G.length], rch = F.reach, nod = F.nod || 0;
+    const P = (u, v, z) => [u0 + u, v, z + F.lift + F.pitch * u];   // a point on the body, carried up and rocked with it
+    blob(m, P(0, 0, 11), 6.6, 2.7, 2.9, hide, 10, 5);                // the barrel of the body
+    blob(m, P(4.6, 0, 11.6), 2.8, 2.5, 3.0, hide, 8, 4);             // chest and shoulder
+    blob(m, P(-4.6, 0, 11.4), 2.9, 2.6, 2.9, hide, 8, 4);            // the rump
+    const A = 5.4, B = 4.9;   // upper and lower leg
+    [[4.4, -1.3], [4.4, 1.3], [-4.6, -1.3], [-4.6, 1.3]].forEach(([u, v], k) => {
+      const fore = u > 0, H = P(u, v, 10), [s, l] = F.L[k], Ft = [u0 + u + s, v, 1.1 + l];
+      let du = Ft[0] - H[0], dz = Ft[2] - H[2]; const d0 = Math.hypot(du, dz), d = Math.max(Math.abs(A - B) + 0.1, Math.min(A + B - 0.05, d0)), eu = du / d0, ez = dz / d0;
+      const ca = (A * A + d * d - B * B) / (2 * A * d), sa = Math.sqrt(Math.max(0, 1 - ca * ca)), sg = fore ? 1 : -1;
+      const nu = -ez * sg, nz = eu * sg;   // the side the joint bends to: forward for a knee, back for a hock
+      const K = [H[0] + (eu * ca + nu * sa) * A, v, H[2] + (ez * ca + nz * sa) * A], Fe = [H[0] + eu * d, v, H[2] + ez * d];
+      const tuck = Math.min(1, l / 2.5) * (fore ? -1 : 0.6), Ho = [Fe[0] + 0.2 + tuck * 0.9, v, Fe[2] - 1.1 + Math.abs(tuck) * 0.5];   // a lifted hoof folds back under the fetlock
+      limb(m, H, K, 1.4, hide, 1.0);
+      limb(m, K, Fe, 0.95, fore && coat[0] < 180 ? sock : hide, 0.85);
+      limb(m, Fe, Ho, 1.0, hoof);
+    });
+    // the neck, arched up at a stand or a walk, stretched out at a gallop
+    const nx = 3 * rch, nzd = -3.2 * rch, hd = [8.6 + nx * 0.6, 17.6 + nzd * 0.6 + nod];
+    limb(m, P(5.6, 0, 12.6), P(hd[0], 0, hd[1]), 2.6, hide, 1.9);
+    limb(m, P(5.4, 0, 14.6), P(hd[0] - 0.4, 0, hd[1] + 1), 0.7, mane, 0.6);     // its mane
+    const nose = [hd[0] + 3.2 + 0.6 * rch, hd[1] - 2.8 + 1.2 * rch];
+    limb(m, P(hd[0] - 0.2, 0, hd[1] + 0.8), P(nose[0], 0, nose[1]), 2.1, hide, 1.3);    // the head, nose down (out, at a gallop)
+    blob(m, P(nose[0], 0, nose[1] - 0.1), 0.9, 0.85, 0.9, dark, 6, 3);           // the muzzle
+    if (coat[0] < 180) limb(m, P(hd[0] + 1.0, 0, hd[1]), P(nose[0] - 0.2, 0, nose[1] + 0.5), 0.5, sock, 0.4);   // a white blaze
+    for (const v of [-0.6, 0.6]) limb(m, P(hd[0] - 0.2, v, hd[1] + 1.4), P(hd[0] - 0.4 - rch * 0.8, v * 1.3, hd[1] + 3 - rch * 0.4), 0.45, hide, 0.2);   // ears (laid back at a gallop)
+    limb(m, P(-7, 0, 12.4), P(-8.6 - 2.4 * rch, 0, 6.4 + 4.6 * rch), 1.0, mane, 0.7);       // the tail, streaming out behind at a gallop
     if (harness) {
       const tack = fl([44, 36, 52]), strap = fl([70, 50, 34]);
-      blob(m, [U(6.2), 0, 13.6], 1.1, 2.4, 2.2, tack, 8, 3);             // the collar
-      limb(m, [U(1.5), -2.8, 13.4], [U(1.5), 2.8, 13.4], 1.4, strap);   // the saddle pad and girth
-      limb(m, [U(1.5), -2.85, 13.2], [U(1.5), -2.85, 8.4], 0.5, strap); limb(m, [U(1.5), 2.85, 13.2], [U(1.5), 2.85, 8.4], 0.5, strap);
-      limb(m, [U(6.2), -2.6, 12.2], [U(-4.6), -2.8, 11.8], 0.4, strap); limb(m, [U(6.2), 2.6, 12.2], [U(-4.6), 2.8, 11.8], 0.4, strap);
-      limb(m, [U(10.4), -1.05, 17.2], [U(10.4), 1.05, 17.2], 0.4, strap);   // the bridle
+      blob(m, P(6.2, 0, 13.6), 1.1, 2.4, 2.2, tack, 8, 3);             // the collar
+      limb(m, P(1.5, -2.8, 13.4), P(1.5, 2.8, 13.4), 1.4, strap);   // the saddle pad and girth
+      limb(m, P(1.5, -2.85, 13.2), P(1.5, -2.85, 8.4), 0.5, strap); limb(m, P(1.5, 2.85, 13.2), P(1.5, 2.85, 8.4), 0.5, strap);
+      limb(m, P(6.2, -2.6, 12.2), P(-4.6, -2.8, 11.8), 0.4, strap); limb(m, P(6.2, 2.6, 12.2), P(-4.6, 2.8, 11.8), 0.4, strap);
+      limb(m, P(hd[0] + 1.8, -1.05, hd[1] - 0.4), P(hd[0] + 1.8, 1.05, hd[1] - 0.4), 0.4, strap);   // the bridle
     }
   }
   // a four-wheeled farm wagon drawn by a horse or a donkey: a plank bed with low sides, loaded with sacks, hay, barrels or under a canvas tilt
+  const CART_COATS = [[120, 74, 44], [92, 60, 38], [214, 208, 196], [70, 52, 40], [150, 104, 62]];
+  // the wagon alone (its horse is drawn apart, so it can walk and gallop without the wagon made again for every stride)
   function cartModel(load) {
     const m = new Model(1700 + load), wood = { k: "planks", c: [132, 104, 74] }, dwood = { k: "planks", c: [104, 80, 58] }, iron = fl([58, 50, 44]);
-    const coat = [[120, 74, 44], [92, 60, 38], [214, 208, 196], [70, 52, 40], [150, 104, 62]][load % 5], step = 1.0;
-    horseModel(m, 13, coat, step, true);
     for (const sd of [-1, 1]) limb(m, [-1, sd * 3.4, 8.2], [19.5, sd * 3.2, 11.6], 0.7, dwood);   // the shafts
     // the bed
     m.box(-15, 0, -5, 5, 6.2, 7.4, wood, { eave: false, top: { k: "planks", c: [146, 116, 82] } });
@@ -2817,7 +2841,12 @@ const A3 = (() => {
     mill: (season) => get(`m${season}`, () => render(millModel(), season)),
     watermill: (axis, side, fr, season) => get(`wm${axis}${side}|${fr}|${season}`, () => render(watermillModel(axis, side, fr), season)),
     WM_FR,
+    // a carrier's wagon (without its horse), heading one of the four ways along the grid
     cart: (dir, load, season) => get(`ct${dir}|${load}|${season}`, fine(2, () => render(turned(cartModel(load), dir), season))),
+    // the horse in its shafts, 13 paces ahead of the wagon's front: gait "s" (standing), "w" (walking) or "g" (galloping), fr the frame of it (0-3)
+    cartHorse: (dir, load, season, gait = "s", fr = 0) => { const f = gait === "s" ? 0 : fr & 3, k = `ch${dir}|${load % 5}|${gait}${f}|${season}`;
+      return get(k, fine(2, () => { const m = new Model(1800 + load % 5); horseModel(m, 0, CART_COATS[load % 5], gait, f, true); m.anchor = [0, 0]; return render(turned(m, dir), season); })); },
+    cartHorsePeek: (dir, load, season, gait = "s", fr = 0) => cache.get(OUT + `ch${dir}|${load % 5}|${gait}${gait === "s" ? 0 : fr & 3}|${season}`) || null,
     figureNow(body, tone, pose, flip, season) { if (nowLeft <= 0) return null; nowLeft--; const d = deadline; deadline = Infinity; try { return this.figure(body, tone, pose, flip, season); } finally { deadline = d; } },   // made now, whatever this frame's budget
     figurePeek: (body, tone, pose, flip, season) => cache.get(OUT + `fg${body}|${tone}|${pose}|${flip ? 1 : 0}|${season}`) || null,   // only if already made
     figure: (body, tone, pose, flip, season) => get(`fg${body}|${tone}|${pose}|${flip ? 1 : 0}|${season}`, fine(3, () => { let m = figureModel(body, tone, pose); if (flip) m = m.mirror(); return render(m, season); })),
