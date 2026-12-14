@@ -115,17 +115,27 @@ function grassDetail(g, gr, sx, sy, ex, ey, L, px) {
 // over the live village ground, laid on each frame. It is built in squares of screen pixels that are fixed to the ground
 // (the camera moves in whole pixels), so while the view is panned the squares already made are laid again where they now
 // fall, and only the edge coming into view is built: one square a frame, a row ahead of the view
-const LIVE_T = 384, liveTiles = new Map();
+const LIVE_T = 384;
+let liveTiles = new Map();
 let liveSig = "", liveGr = null, liveE = 0, liveF = 0;
 function detailForget(gr, r) {   // the ground under these squares was painted again (r: the part of it, in its own units; none: all of it)
   if (gr !== liveGr) return;
+  liveFree();   // (the stretched squares of the last zoom too)
   for (const [k, t] of liveTiles) if (!r || (t.x0 < r.x + r.w && t.x1 > r.x && t.y0 < r.y + r.h && t.y1 > r.y)) { if (t.c) t.c.width = t.c.height = 0; liveTiles.delete(k); }
 }
 function grassDetailLive(ctx, gr) {
   const M = ctx.getTransform(), L = Math.hypot(M.a, M.b); if (L < 0.75) return;
   const W = ctx.canvas.width, H = ctx.canvas.height, e = Math.round(M.e), f = Math.round(M.f), T = LIVE_T, C = gr.cell, now = performance.now();
-  const sig = [M.a.toFixed(4), gr.cw, gr.ch, liveRev, !!gr.grassMask, !!gr.cropMask, !!gr.cobMask, !!gr.dirtMask].join(",");
-  if (sig !== liveSig || gr !== liveGr) { for (const t of liveTiles.values()) if (t.c) t.c.width = t.c.height = 0; liveTiles.clear(); liveSig = sig; liveGr = gr; liveE = e; liveF = f; }
+  const rest = [gr.cw, gr.ch, liveRev, !!gr.grassMask, !!gr.cropMask, !!gr.cobMask, !!gr.dirtMask].join(","), sig = M.a.toFixed(4) + "," + rest;
+  const alpha = Math.min(0.85, 0.5 + 0.25 * (L - 0.75));
+  if (sig !== liveSig || gr !== liveGr) {
+    // only the zoom changed: the squares made for the last zoom are kept and stretched over the view (they are fixed to
+    // the ground, so they still fall in the right place) until the ones for this zoom are all made, a few a frame once
+    // the view is still: rebuilding the whole screen each frame of a zoom made zooming crawl
+    if (gr === liveGr && rest === liveRest && liveTiles.size) { if (liveOld) { for (const t of liveTiles.values()) if (t.c) t.c.width = t.c.height = 0; } else liveOld = liveTiles; liveTiles = new Map(); }
+    else { for (const t of liveTiles.values()) if (t.c) t.c.width = t.c.height = 0; liveTiles.clear(); liveFree(); }
+    liveSig = sig; liveRest = rest; liveGr = gr; liveE = e; liveF = f;
+  }
   const make = (i, j) => {
     const x0 = i * T / M.a, y0 = j * T / M.d, x1 = (i + 1) * T / M.a, y1 = (j + 1) * T / M.d, t = { c: null, used: now, x0, y0, x1, y1 };
     const sx = Math.max(0, Math.floor(x0 / C) - 2), sy = Math.max(0, Math.floor(y0 / C) - 2), ex = Math.min(gr.cw, Math.ceil(x1 / C) + 2), ey = Math.min(gr.ch, Math.ceil(y1 / C) + 2);
@@ -133,14 +143,26 @@ function grassDetailLive(ctx, gr) {
     liveTiles.set(i + "," + j, t); return t;
   };
   const i0 = Math.floor(-e / T), i1 = Math.floor((W - 1 - e) / T), j0 = Math.floor(-f / T), j1 = Math.floor((H - 1 - f) / T);
-  let made = 0;
-  ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalCompositeOperation = "overlay"; ctx.globalAlpha = Math.min(0.85, 0.5 + 0.25 * (L - 0.75));
+  const moving = Math.abs(cam.zoom - cam.target) > 0.001, full = window.kvFull || !liveOld && !moving && !liveTiles.size && liveFirst;
+  let made = 0, missing = 0;
   for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
-    let t = liveTiles.get(i + "," + j); if (!t) { t = make(i, j); made++; }
+    if (liveTiles.has(i + "," + j)) continue;
+    if (!moving && (full || made === 0 || performance.now() - now < 6)) { make(i, j); made++; } else missing++;
+  }
+  liveFirst = false;
+  if (liveOld && !missing) liveFree();
+  ctx.save(); ctx.globalCompositeOperation = "overlay"; ctx.globalAlpha = alpha;
+  if (liveOld) {   // the last zoom's squares, stretched to this one
+    for (const t of liveOld.values()) if (t.c) ctx.drawImage(t.c, t.x0, t.y0, t.x1 - t.x0, t.y1 - t.y0);
+    ctx.restore(); liveE = e; liveF = f; return;
+  }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+    const t = liveTiles.get(i + "," + j); if (!t) continue;
     t.used = now; if (t.c) ctx.drawImage(t.c, i * T + e, j * T + f);
   }
   ctx.restore();
-  if (!made && (e !== liveE || f !== liveF)) {   // panning: the next square of the row or column the view is moving towards
+  if (!made && !missing && (e !== liveE || f !== liveF)) {   // panning: the next square of the row or column the view is moving towards
     const ahead = [];
     if (e !== liveE) { const i = e < liveE ? i1 + 1 : i0 - 1; for (let j = j0; j <= j1; j++) ahead.push([i, j]); }
     if (f !== liveF) { const j = f < liveF ? j1 + 1 : j0 - 1; for (let i = i0; i <= i1; i++) ahead.push([i, j]); }
@@ -150,6 +172,8 @@ function grassDetailLive(ctx, gr) {
   const max = (i1 - i0 + 3) * (j1 - j0 + 3);   // the screen and a square's margin round it
   if (liveTiles.size > max) for (const [k, t] of [...liveTiles].sort((a, b) => a[1].used - b[1].used).slice(0, liveTiles.size - max)) { if (t.c) t.c.width = t.c.height = 0; liveTiles.delete(k); }
 }
+let liveOld = null, liveRest = "", liveFirst = true;
+function liveFree() { if (liveOld) for (const t of liveOld.values()) if (t.c) t.c.width = t.c.height = 0; liveOld = null; }
 function aoSprite() {   // on snow the shade is a cool blue, as shadow on snow is (a brown one reads as dirt)
   const w = season() === "winter";
   if (aoCanvas && aoCanvas._w === w) return aoCanvas;
@@ -8948,7 +8972,7 @@ async function paintRest(W) {
   const breath = () => (document.hidden || window.kvFull ? pause() : new Promise((r) => requestAnimationFrame(() => r())));
   const forget = (r) => { if (W.tiles) W.tiles.forget(r); };
   let t = performance.now(), ok = true;
-  const slice = async () => { if (performance.now() - t < (window.kvFull ? 30 : 7)) return true; await breath(); t = performance.now(); return alive(); };
+  const slice = async () => { if (performance.now() - t < (window.kvFull ? 30 : 7)) return true; do await breath(); while (zooming() && !window.kvFull && !document.hidden && alive()); t = performance.now(); return alive(); };   // (held while the view zooms, so the zoom stays smooth)
   try {   // (a square that fails to paint must not leave the map marked as being painted for good)
   await breath();
   if (!g.coated) { const ck = g._ck; let i = 0; for (const _ of g.coarseSteps(ss)) { while (i < ck.rects.length && ck.done[i]) i++; forget(ck.rects[Math.min(i++, ck.rects.length - 1)]); if (!(ok = await slice())) break; } if (W.tiles) W.tiles.clear(); }
@@ -8988,6 +9012,8 @@ function frameAll(W) {
   } else { cam.x = W.w / 2; cam.y = W.h / 2; cam.zoom = cam.target = 0.25; }
 }
 // as far out as a map is shown: never so far that the screen is wider than the map (a province is narrower than the old map was)
+const zooming = () => Math.abs(cam.zoom - cam.target) > 0.001;
+const sharpOK = (s) => s > 1.2;   // (a frame drawn at s screen pixels to the unit wants the sharp pictures: see draw)
 const zoomFloor = (W = world) => (W && W.kind === "overview" ? Math.min(0.25, viewSize().x / (W.w - 180)) : 0);
 // a map with a northern half has one step further out: the whole of it on screen, top to bottom (both halves at once)
 const zoomWide = (W = world) => { if (!W || !W.D) return 0; const z = Math.max(0.0625, Math.min(0.125, viewSize().y / (W.h - 180))); return z < Math.max(STEPS[0], zoomFloor(W)) - 0.004 ? z : 0; };
@@ -9197,7 +9223,7 @@ function patchTick() {
   const W = world; if (!W || W.kind !== "overview" || !W.ground.canvas || W.fullGround) return;
   if (!W.patches) W.patches = new Map();
   for (const P of [...W.patches.values()]) if (P.ready && P.g.season !== seasonKey()) dropPatch(W, P);   // painted for another season
-  if (cam.target < 0.9 || W.patching) return;
+  if (cam.target < 0.9 || W.patching || zooming()) return;   // (not while the view is zooming: painting one would stall it)
   const vs = viewSize(), view = { x: cam.x - vs.x / 2 / cam.zoom, y: cam.y - vs.y / 2 / cam.zoom, w: vs.x / cam.zoom, h: vs.y / cam.zoom };
   const on = chunksOver(W, view), now = performance.now();
   for (const [cx, cy] of on) { const P = W.patches.get(cx + "," + cy); if (P) P.used = now; }
@@ -9735,6 +9761,14 @@ function flyPennantsWide(g, W, z, ss, w) {
   }
 }
 const STILL = new Set(["forest", "bush", "building", "wall", "tower", "gatehouse", "prop", "bridge"]);
+// how far a still thing's picture and its shadow (turned any way, as in Tiles.index) reach from its foot: [left, right, top, bottom]
+function stillReach(o, sp) {
+  const k = greenK(o), sd = sp.flipShadow || sp;
+  let R = 0;
+  if (sp.shadow) for (const q of [sp, sd]) for (const [px, py] of [[q.sox, q.soy], [q.sox + q.sw, q.soy], [q.sox, q.soy + q.sh], [q.sox + q.sw, q.soy + q.sh]]) R = Math.max(R, Math.hypot(px, 2 * py) * 1.56);
+  const hx = Math.max(Math.abs(sp.ox), Math.abs(sp.ox + sp.w)) * k, rx = Math.max(hx, R * k) + 6;
+  return [-rx, rx, Math.min(sp.oy * k, -R * k / 2) - 6, Math.max((sp.oy + sp.h) * k, R * k / 2, o.type === "building" ? 20 : 0) + 6];
+}
 function objAt(o) { return o.type === "wall" ? [o.pa.x, o.pa.y] : o.type === "prop" && !o.yard ? [o.px, o.py] : [o.x, o.y]; }
 // a sharp ground patch over the part of the map in view
 function drawPatch(g, P, view) {   // only its own square (x, y, w, h), not the margin it was painted with
@@ -9977,7 +10011,7 @@ function draw(dt, dpr, vs) {
   list.sort((a, b) => (a.sort ?? a.y) - (b.sort ?? b.y));
   const sheet = img("assets/villagers_1x.png"), day = daylight(), tnow = performance.now() / 1000;
   // the art kit (art3d.js): each object's sprite and its shadow, built on first sight and cached per season
-  A3.frameStart(window.kvFull ? 1e9 : loaderEl.style.display === "flex" ? 60 : 10);   // (behind the loading cover, many at once)   // a few sprites a frame, so moving stays smooth while detail fills in; kvFull: the picture service wants every sprite in this frame
+  A3.frameStart(window.kvFull ? 1e9 : loaderEl.style.display === "flex" ? 60 : zooming() && sharpOK(s) ? 0 : 10);   // (while zooming in, the quick pictures stand in for the sharp ones, which are made once the view is still)   // (behind the loading cover, many at once)   // a few sprites a frame, so moving stays smooth while detail fills in; kvFull: the picture service wants every sprite in this frame
   const sharp = s > 1.2;   // more than one screen pixel per world unit: the quick sprites would look soft
   const spriteOf0 = (o) => {
     if (sharp) { A3.detail("hi"); const sp = spriteFor(o, ss); if (sp) return sp; }
@@ -9990,6 +10024,20 @@ function draw(dt, dpr, vs) {
     return sp;
   };
   const at = (o) => objAt(o);
+  // (close in, the view's wide margin holds several screens' worth of trees and houses: each still thing is kept only if
+  // its picture or its shadow reaches the screen, judged by how far they reach from its foot, found from its sprite once)
+  if (!tiled) {
+    let n = 0;
+    for (const o of list) {
+      if (STILL.has(o.type)) {
+        const m = o._spm; if (!o._bb || m && m.sp !== o._bbsp) { const sp = m ? m.sp : spriteOf(o); if (sp) { o._bb = stillReach(o, sp); o._bbsp = sp; } }   // (again when its picture changes: a house going up grows taller)
+        const bb = o._bb;
+        if (bb) { const [x, y] = at(o); if (x + bb[1] < seen.x || x + bb[0] > seen.x + seen.w || y + bb[3] < seen.y || y + bb[2] > seen.y + seen.h) continue; }
+      }
+      list[n++] = o;
+    }
+    list.length = n;
+  }
   // 1. soft cast shadows and contact shade, under everything
   const ao = aoSprite();
   ctx.globalAlpha = 0.55 + 0.2 * day;   // ambient occlusion: the ground darkens all round a building's base
