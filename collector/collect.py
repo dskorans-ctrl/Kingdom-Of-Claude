@@ -31,6 +31,8 @@ PROJECTS = os.path.expanduser("~/.claude/projects")
 OUT = os.path.join(ROOT, "data", "activity.json")
 STATE = os.path.join(ROOT, "data", "collector-state.json")
 CONFIG = os.path.join(ROOT, "config", "projects.json")
+PLACES = os.path.join(ROOT, "data", "places.json")   # sessions the owner has put in a town of their choosing (Settings > Sessions and towns)
+WILDS = "__outskirts__"   # (that choice for a session: the wilds, no town)
 LIVE_WINDOW = 5 * 60  # seconds
 STATE_VERSION = 4   # 4: prompts no longer count tool results
 GROWTH = os.path.join(ROOT, "data", "growth.json")
@@ -389,6 +391,18 @@ def session_key(st, known, default):
     return default
 
 
+def load_places():
+    """{session id: town key} the owner chose, from data/places.json (an empty choice where it can't be read)."""
+    d = load_json(PLACES, {})
+    s = d.get("sessions") if isinstance(d, dict) else None
+    return {k: v for k, v in s.items() if isinstance(k, str) and isinstance(v, str) and v} if isinstance(s, dict) else {}
+
+
+def session_tag(sid):
+    """A session's id as the page is given it: a short hash, so no folder name leaves by it."""
+    return hashlib.sha256(("session:" + sid).encode()).hexdigest()[:16]
+
+
 def new_project(key):
     return {"key": key, "folders": 0, "sessions": 0, "tokens": 0, "output_tokens": 0,
             "turns": 0, "prompts": 0, "subagent_runs": 0, "subagent_tokens": 0,
@@ -420,6 +434,8 @@ def scan(state):
     except OSError:
         folders = []
     known = {canon_key(classify(f)[1]) for f in folders if classify(f)[0] == "project"}
+    places = load_places()
+    each = {}   # session id -> what Settings shows of it (numbers and times only) and the town it is in
     for folder in folders:
         fdir = os.path.join(PROJECTS, folder)
         if not os.path.isdir(fdir):
@@ -454,11 +470,30 @@ def scan(state):
                 sub = os.sep + "subagents" + os.sep in path
                 last = max(st.get("last", 0), 0)
                 live = (now - mtime) < LIVE_WINDOW and st.get("turns", 0) > 0
-                p = p0
+                parts = rel.split(os.sep)
+                sid = parts[0] + "/" + (parts[1][:-6] if len(parts) == 2 else parts[1])   # (a subagent's: its session's)
+                p, auto = p0, WILDS
                 if p is not None:
                     k2 = session_key(st, known, key)
+                    auto = k2
                     if k2 != key:
                         p = projects.setdefault(k2, new_project(k2))
+                pick = places.get(sid)
+                if pick == WILDS:
+                    p = None
+                elif pick:
+                    pick = canon_key(pick)
+                    p = projects.setdefault(pick, new_project(pick))
+                e = each.setdefault(sid, {"first": 0, "last": 0, "tok": 0, "turns": 0, "live": 0, "auto": auto, "town": pick or auto, "top": False})
+                e["tok"] += st.get("tok", 0)
+                e["turns"] += st.get("turns", 0)
+                e["last"] = max(e["last"], last)
+                e["live"] = max(e["live"], int(live))
+                if st.get("first"):
+                    e["first"] = min(e["first"] or st["first"], st["first"])
+                if not sub:
+                    e["top"] = True
+                    e["auto"], e["town"] = auto, pick or auto
                 if p is None:
                     if not sub:
                         outskirts["sessions"] += 1
@@ -467,8 +502,6 @@ def scan(state):
                         outskirts["subagents_live"] += int(live)
                     outskirts["tokens"] += st.get("tok", 0)
                     outskirts["last_active"] = max(outskirts["last_active"], last)
-                    parts = rel.split(os.sep)
-                    sid = parts[0] + "/" + (parts[1][:-6] if len(parts) == 2 else parts[1])
                     e = loose.setdefault(sid, {"first": 0, "last": 0, "tok": 0, "live": 0, "turns": 0})
                     e["tok"] += st.get("tok", 0)
                     e["turns"] += st.get("turns", 0)
@@ -505,6 +538,7 @@ def scan(state):
     rows = [[zlib.crc32(sid.encode()) % 1000000007, round(e["first"] or e["last"]), round(e["last"]), e["tok"], e["live"]]
             for sid, e in loose.items() if e["turns"] > 0]
     outskirts["loose"] = sorted(rows, key=lambda r: (r[1], r[0]))[-300:]
+    _last["sessions"] = {session_tag(sid): {**e, "sid": sid} for sid, e in each.items() if e["top"] and e["turns"] > 0}
     return projects, outskirts
 
 
@@ -1042,7 +1076,7 @@ def _published(p, allowed):
 
 
 _run_lock = threading.RLock()   # one pass at a time (the web server asks for one of its own when a kingdom changes)
-_last = {"full": None, "keys": None, "sources": None, "gone_at": 0}   # of the last pass, for the web server; never written anywhere
+_last = {"full": None, "keys": None, "sources": None, "gone_at": 0, "sessions": {}, "names": {}}   # of the last pass, for the web server; never written anywhere
 
 
 def fresh_snapshot():
@@ -1063,6 +1097,45 @@ def visible_keys():
 def gone_at():
     """When a village was last taken off the map (hidden, say): pictures of the map older than that may still show it."""
     return _last["gone_at"]
+
+
+def placed_sessions():
+    """This machine's Claude sessions as Settings lists them: times and sizes only, and the town each is in now, of
+    those in a town on the map (or in the wilds) alone, so a hidden project's sessions never leave by this door.
+    With the towns that may be chosen. Newest first."""
+    names, keys = _last["names"], _last["keys"] or frozenset()
+    rows = []
+    for tag, e in _last["sessions"].items():
+        if not all(k == WILDS and k in keys or k in names for k in (e["auto"], e["town"])):
+            continue
+        rows.append({"id": tag, "first": round(e["first"] or e["last"]), "last": round(e["last"]), "turns": e["turns"],
+                     "tokens": e["tok"], "live": e["live"], "town": e["town"], "auto": e["auto"], "chosen": e["town"] != e["auto"]})
+    rows.sort(key=lambda r: -r["last"])
+    towns = sorted(([{"key": k, "name": n} for k, n in names.items()]), key=lambda t: t["name"].lower())
+    if WILDS in keys:
+        towns.append({"key": WILDS, "name": "The wilds (no town)"})
+    return {"towns": towns, "sessions": rows}
+
+
+def place_session(tag, town):
+    """Put one session in a town (a key from placed_sessions' towns), or back where it falls by itself (town None).
+    False if there is no such session or town. Written to data/places.json; the next pass follows it."""
+    with _run_lock:
+        e = _last["sessions"].get(tag)
+        towns = {t["key"] for t in placed_sessions()["towns"]}
+        if e is None or (town is not None and town not in towns):
+            return False
+        d = load_json(PLACES, {})
+        d = d if isinstance(d, dict) else {}
+        s = d.get("sessions") if isinstance(d.get("sessions"), dict) else {}
+        if town is None or town == e["auto"]:
+            s.pop(e["sid"], None)
+        else:
+            s[e["sid"]] = town
+        d["sessions"] = s
+        os.makedirs(os.path.dirname(PLACES), exist_ok=True)
+        write_atomic(PLACES, json.dumps(d, indent=1))
+        return True
 
 
 def sources():
@@ -1191,6 +1264,7 @@ def _run_once():
         state["shown"] = sorted(keys)
     _last["gone_at"] = state["gone_at"] if isinstance(state.get("gone_at"), (int, float)) else 0
     _last["keys"], _last["sources"] = keys, seen
+    _last["names"] = {v["key"]: v["name"] for v in villages}
     # written only when something in it has changed (or ACTIVITY_BEAT has passed, so the page can tell it is fresh),
     # and on one line: the page fetches this file every few seconds
     body = json.dumps(out, separators=(",", ":"))

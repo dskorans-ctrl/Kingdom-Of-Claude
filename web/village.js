@@ -418,7 +418,7 @@ function fillKingdoms() {
   kingdomEl.innerHTML = "";
   for (const k of kingdoms.kingdoms) { const op = document.createElement("option"); op.value = k.id; op.textContent = k.name; kingdomEl.appendChild(op); }
   if (canEdit) { const op = document.createElement("option"); op.value = "new"; op.textContent = "+ New kingdom"; kingdomEl.appendChild(op); }
-  for (const id of ["k-new", "k-edit"]) { const b = document.getElementById(id); if (b) b.hidden = !canEdit; }
+  for (const id of ["k-new", "k-edit", "k-places"]) { const b = document.getElementById(id); if (b) b.hidden = !canEdit || (id === "k-places" && DBG); }
   // (and says why, where they are gone)
   const row = document.getElementById("k-new") && document.getElementById("k-new").parentNode; let note = document.getElementById("k-note");
   if (!canEdit && row && !note) {
@@ -523,8 +523,59 @@ async function openSetup(kind) {
   setupBox.querySelector("#su-name").focus();
 }
 if (setupEl) setupEl.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") setupBox.querySelector("#su-ok").click(); if (e.key === "Escape" && setupBox.querySelector("#su-cancel")) closeSetup(); });
-function closeSetup() { if (setupEl) setupEl.hidden = true; }
+function closeSetup() { if (setupEl) { setupEl.hidden = true; setupEl.classList.remove("wide"); } }
 for (const [id, kind] of [["k-new", "new"], ["k-edit", "edit"]]) { const b = document.getElementById(id); if (b) b.addEventListener("click", (e) => { e.stopPropagation(); openSetup(kind); }); }
+// ---- which town each session counts for (Settings > Sessions and towns): the server lists this computer's Claude
+// sessions by their times and sizes alone (never a word of them), each with the town it falls in by itself; a choice
+// here puts it in another town, or in the wilds, and is kept with the server (data/places.json)
+async function openPlaces() {
+  if (!setupEl || !canEdit) return;
+  const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  let got = null, filter = "", busy = false;
+  setupEl.classList.add("wide");
+  setupBox.innerHTML = `<h2 id="setup-h">Sessions and towns</h2><p>Loading your sessions…</p><div class="foot"><button id="su-cancel">Close</button></div>`;
+  setupBox.onclick = (e) => { if (e.target.id === "su-cancel") closeSetup(); };
+  setupEl.hidden = false;
+  const say = (r, why) => r.status === 403 ? "Sessions are placed on the computer that runs the server (or, with a password set there, after signing in)."
+    : r.status === 401 ? "You are signed out. Reload the page and sign in." : r.status === 503 ? "Still reading your sessions: try again in a moment." : why ? "Could not do that: " + why + "." : "Could not do that (" + r.status + ").";
+  try {
+    const r = await fetch("places.json", { cache: "no-store" });
+    if (!r.ok) { setupBox.querySelector("p").textContent = say(r, (await r.json().catch(() => ({}))).error); return; }
+    got = await r.json();
+  } catch (x) { setupBox.querySelector("p").textContent = "The village server did not answer. Is it running?"; return; }
+  const name = (k) => (got.towns.find((t) => t.key === k) || { name: "?" }).name;
+  const fmtN = (n) => n >= 1e9 ? (n / 1e9).toFixed(1) + "B" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n);
+  const fmtT = (s) => new Date(s * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  const fmtD = (s) => s < 3600 ? Math.max(1, Math.round(s / 60)) + " min" : s < 86400 ? (s / 3600).toFixed(1).replace(/\.0$/, "") + " h" : Math.round(s / 86400) + " d";
+  const draw = () => {
+    const rows = got.sessions.filter((s) => !filter || s.town === filter || s.auto === filter);
+    const shown = rows.slice(0, 300);
+    const opts = (s) => `<option value="">Automatic (${esc(name(s.auto))})</option>` + got.towns.map((t) => `<option value="${esc(t.key)}" ${s.chosen && s.town === t.key ? "selected" : ""}>${esc(t.name)}</option>`).join("");
+    setupBox.innerHTML = `<h2 id="setup-h">Sessions and towns</h2>
+      <p>Each session counts for the town it worked in. Choose another town for any of them, or Automatic to let it fall where it works. Sessions on this computer only, newest first.</p>
+      <div class="row"><select id="pl-filter"><option value="">All towns</option>${got.towns.map((t) => `<option value="${esc(t.key)}" ${filter === t.key ? "selected" : ""}>${esc(t.name)}</option>`).join("")}</select>
+      <small style="align-self:center;color:#9c8a66">${rows.length} session${rows.length === 1 ? "" : "s"}${rows.length > shown.length ? ", the newest " + shown.length + " shown" : ""}</small></div>
+      <div class="pl-list">${shown.map((s) => `<div class="pl-row${s.chosen ? " chosen" : ""}" data-id="${esc(s.id)}"><div class="when">${fmtT(s.first)}${s.live ? " &middot; <b style=\"color:var(--gold);font-weight:normal\">working now</b>" : ""}
+        <small>${fmtD(Math.max(0, s.last - s.first))} &middot; ${s.turns} turns &middot; ${fmtN(s.tokens)} tokens${s.chosen ? " &middot; by itself: " + esc(name(s.auto)) : ""}</small></div>
+        <select data-id="${esc(s.id)}" aria-label="Town for this session">${opts(s)}</select></div>`).join("") || "<p>No sessions here.</p>"}</div>
+      <div class="err" id="su-err"></div><div class="foot"><button class="go" id="su-cancel">Done</button></div>`;
+  };
+  draw();
+  setupBox.onchange = async (e) => {
+    const sel = e.target.closest("select"); if (!sel) return;
+    if (sel.id === "pl-filter") { filter = sel.value; return draw(); }
+    if (busy) return; busy = true;
+    const err = setupBox.querySelector("#su-err"); err.textContent = "Moving…";
+    try {
+      const r = await fetch("places/set", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: sel.dataset.id, town: sel.value || null }) });
+      if (!r.ok) { err.textContent = say(r, (await r.json().catch(() => ({}))).error); busy = false; return; }
+      got = await r.json(); draw();
+      poll();   // (the towns rebuilt from the new counts now, not at the next poll)
+    } catch (x) { err.textContent = "The village server did not answer. Is it running?"; }
+    busy = false;
+  };
+}
+{ const b = document.getElementById("k-places"); if (b) b.addEventListener("click", (e) => { e.stopPropagation(); setEl.hidden = true; openPlaces(); }); }
 // ---- the settings panel: the gear opens it; a choice applies at once and is kept on this device
 const gearEl = document.getElementById("gear"), setEl = document.getElementById("settings");
 function fillSettings() {

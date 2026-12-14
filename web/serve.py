@@ -889,6 +889,12 @@ class Handler(SimpleHTTPRequestHandler):
             if not self._may_edit():
                 src = {s: x for s, x in src.items() if s in collect.published_services()}
             return self._json(src or {"claude": {"found": True, "used": True}})
+        if route == "/places.json":   # which town each session is in (times and sizes only), for Settings: to one who may edit
+            if not self._may_edit():
+                return self._refuse(403, "read only")
+            if collect.visible_keys() is None:
+                return self._refuse(503, "still reading your sessions: try again in a moment", extra=[("Retry-After", "5")])
+            return self._json(collect.placed_sessions())
         if route.startswith("/stream/"):
             return self._refuse(405, "GET or POST") if head else self._stream("GET", None)
         if route.startswith("/auth/") or route.startswith("/kingdoms/"):
@@ -984,7 +990,7 @@ class Handler(SimpleHTTPRequestHandler):
     def do_POST(self):
         route = self._route
         stream = route.startswith("/stream/")
-        if not stream and route not in ("/kingdoms/new", "/kingdoms/edit", "/auth/login", "/auth/logout", "/auth/password"):
+        if not stream and route not in ("/kingdoms/new", "/kingdoms/edit", "/places/set", "/auth/login", "/auth/logout", "/auth/password"):
             return self._refuse(404, "not found")
         if not self._same_origin():
             return self._refuse(403, "a request from another site")
@@ -993,7 +999,7 @@ class Handler(SimpleHTTPRequestHandler):
             return None if data is None else self._stream("POST", data)
         if route == "/auth/password" and self.headers.get(VIEW_HEADER):   # (a live view streamed to another device changes nothing)
             return self._refuse(403, "the password is changed on the page itself, not through a live view")
-        if route.startswith("/kingdoms/") and not self._may_edit():
+        if (route.startswith("/kingdoms/") or route == "/places/set") and not self._may_edit():
             return self._refuse(403, "read only: change the kingdoms on the computer that runs the server, or set a password there and sign in")
         if route == "/auth/logout":
             if self._body(MAX_BODY, False) is None:
@@ -1007,6 +1013,14 @@ class Handler(SimpleHTTPRequestHandler):
             return self._login(body)
         if route == "/auth/password":
             return self._password(body)
+        if route == "/places/set":   # {id, town}: put a session in that town; town null (or its own): back where it falls by itself
+            tag, town = body.get("id"), body.get("town")
+            if not isinstance(tag, str) or "town" not in body or not (town is None or isinstance(town, str) and 0 < len(town) <= 400):
+                return self._refuse(400, "send {id, town}")
+            if not collect.place_session(tag, town):
+                return self._refuse(404, "no such session or town")
+            _collect_now()
+            return self._json(collect.placed_sessions())
         bad = check_new(body) if route == "/kingdoms/new" else check_edit(body)
         if bad:
             return self._refuse(400, bad)

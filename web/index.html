@@ -95,6 +95,13 @@
   #setup button:hover { color: var(--gold); }
   #setup button.on, #setup button.go { background: #8a6a3a; color: #fff6dc; border-color: var(--gold); }
   #setup .foot { display: flex; justify-content: flex-end; gap: 6px; margin-top: 14px; }
+  #setup.wide .panel { width: 560px; }
+  #setup .pl-list { max-height: calc(100vh - 230px); overflow: auto; margin-top: 6px; border-top: 1px solid rgba(138,106,58,.55); }
+  #setup .pl-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid rgba(138,106,58,.3); font-size: 13px; }
+  #setup .pl-row .when { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
+  #setup .pl-row .when small { display: block; color: #9c8a66; }
+  #setup .pl-row.chosen .when::before { content: "\2691\FE0E  "; color: var(--gold); }
+  #setup select { font: inherit; font-size: 13px; max-width: 220px; color: var(--ink); background: rgba(20,16,10,.8); border: 1px solid var(--edge); border-radius: 3px; padding: 2px 4px; }
   #setup .err { color: #e08a6a; font-size: 13px; min-height: 1em; }
 </style>
 </head>
@@ -115,7 +122,7 @@
   <div class="row"><button data-k="weather" data-v="auto" title="A new spell of weather every three hours">Changing</button><button data-k="weather" data-v="clear">Clear</button><button data-k="weather" data-v="wet" title="Rain; snow in winter">Rain or snow</button><button data-k="weather" data-v="storm" title="Thunderstorm; a blizzard in winter">Storm</button></div>
   <div id="setnow"></div>
   <h3>Kingdom</h3>
-  <div class="row"><button id="k-new" title="Found another kingdom, from the AI services you choose">New kingdom</button><button id="k-edit" title="Rename this kingdom or connect another AI service to it">Edit this kingdom</button></div>
+  <div class="row"><button id="k-new" title="Found another kingdom, from the AI services you choose">New kingdom</button><button id="k-edit" title="Rename this kingdom or connect another AI service to it">Edit this kingdom</button><button id="k-places" title="Choose which town each session counts for">Sessions and towns</button></div>
 </div>
 <div id="setup" hidden><div class="panel" role="dialog" aria-modal="true" aria-labelledby="setup-h"></div></div>
 <select id="kingdom" title="Kingdoms: each counts the work from its founding on"></select>

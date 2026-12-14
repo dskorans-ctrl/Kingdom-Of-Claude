@@ -234,6 +234,9 @@ every 5 minutes, the last 100). All of `data/` is git-ignored: never commit it.
 - A session started in your home folder counts for the project it mostly worked in: a project folder
   that has sessions of its own, or else the top folder of a git repository. Only the rest stay in
   **Home**.
+- Settings > Sessions and towns lists your sessions on this computer (when each ran, how long, how big; never what
+  was said) and lets you put any of them in another town, or in the wilds. The choice is kept in `data/places.json`;
+  pick Automatic to undo it.
 - Scratch and tmp folders and `ssh-*` folders each become a **homestead** out in the wilds (one per session), with sizes only.
 - "Tokens" means input + output + cache-creation tokens. Cache reads are left out.
 - Other services, if a kingdom counts them, are read the same way (times, working folder and token counts only):
