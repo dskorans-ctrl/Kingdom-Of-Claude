@@ -347,10 +347,28 @@ def enc(path):
     return re.sub(r"[^A-Za-z0-9]", "-", path)
 
 
+_repo_seen = {}   # folder -> (when it was looked at, whether it is the top of a git repository)
+
+
+def _is_repo(path):
+    """Whether this folder is the top of a git repository (asked again at most every 10 minutes)."""
+    now = time.time()
+    hit = _repo_seen.get(path)
+    if hit and now - hit[0] < 600:
+        return hit[1]
+    try:
+        yes = os.path.isdir(os.path.join(path, ".git"))
+    except OSError:
+        yes = False
+    _repo_seen[path] = (now, yes)
+    return yes
+
+
 def session_key(st, known, default):
     """Project a session belongs to: its main working folder, if that (or a parent of it)
     is a known project folder on this machine. Otherwise the folder it was filed under.
-    Sessions launched from the home folder that then worked in a project move there."""
+    Sessions launched from the home folder that then worked in a project (or in any git
+    repository) move there."""
     cw = st.get("cw")
     if not cw:
         return default
@@ -362,6 +380,8 @@ def session_key(st, known, default):
         k = _known_key(enc(p), known)
         if k:
             return k
+        if _is_repo(p):   # a project no session was started in (all its work begun from the home folder): its own village all the same
+            return canon_key(enc(p))
         up = os.path.dirname(p)
         if up == p:   # (the top: / on a Mac, C:\ on Windows)
             break

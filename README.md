@@ -231,6 +231,9 @@ Byte offsets are saved in `data/collector-state.json`, so later runs read only n
 every 5 minutes, the last 100). All of `data/` is git-ignored: never commit it.
 
 - Git worktree folders (`…--claude-worktrees-…`) fold into their parent project.
+- A session started in your home folder counts for the project it mostly worked in: a project folder
+  that has sessions of its own, or else the top folder of a git repository. Only the rest stay in
+  **Home**.
 - Scratch and tmp folders and `ssh-*` folders each become a **homestead** out in the wilds (one per session), with sizes only.
 - "Tokens" means input + output + cache-creation tokens. Cache reads are left out.
 - Other services, if a kingdom counts them, are read the same way (times, working folder and token counts only):
